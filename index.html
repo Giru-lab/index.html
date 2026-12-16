@@ -1,0 +1,501 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Primovet Daily Time Record</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 15px;
+      background: #2196F3;
+      font-family: Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .container {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      max-width: 1200px;
+      background: #0D47A1;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    @media (min-width: 768px) {
+      .container { flex-direction: row; }
+      .form-container, #camera-container { width: 50%; }
+    }
+
+    .form-container, #camera-container {
+      flex: 1;
+      padding: 20px;
+    }
+
+    h1 {
+      color: white;
+      text-align: center;
+    }
+
+    .date-time {
+      color: white;
+      font-size: 18px;
+      text-align: center;
+      margin: 8px;
+    }
+
+    label { color: white; }
+
+    input {
+      display: block;
+      width: 100%;
+      padding: 10px;
+      margin: 10px 0;
+      border: none;
+      border-radius: 5px;
+    }
+
+    #maskedEmployeeID {
+      text-align: center;
+      letter-spacing: 3px;
+    }
+
+    .button-container {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    button {
+      width: 45%;
+      margin: 5px;
+      padding: 12px 8px;
+      border: none;
+      border-radius: 5px;
+      background: #1565C0;
+      color: white;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    button:hover { background: #1976D2; }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .selected { border: 2px solid yellow; }
+
+    #camera-container {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      min-height: 350px;
+      position: relative;
+    }
+
+    #camera-view {
+      width: 100%;
+      max-width: 480px;
+      aspect-ratio: 3 / 4;
+      object-fit: cover;
+      transform: scaleX(-1);
+      border-radius: 8px;
+      background: #000;
+    }
+
+    #cameraStatus {
+      color: white;
+      text-align: center;
+      margin: 10px;
+    }
+
+    #capturedImage {
+      display: none;
+      width: 160px;
+      margin-top: 15px;
+      border: 2px solid white;
+      border-radius: 8px;
+    }
+
+    #fileName, #status {
+      color: white;
+      text-align: center;
+      margin-top: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    .success-message { color: #A5FFB0; }
+
+    #employeeID { display: none; }
+  </style>
+</head>
+
+<body>
+
+<div class="container">
+
+  <div class="form-container">
+
+    <img
+      src="https://i.imgur.com/qktgBJE.png"
+      alt="Primovet Inc."
+      style="width:100%;max-width:200px;display:block;margin:auto;"
+    >
+
+    <h1>Daily Time Record</h1>
+
+    <div class="date-time" id="date">Date: Loading...</div>
+    <div class="date-time" id="time">Time: Loading...</div>
+
+    <br>
+
+    <label>Employee ID:</label>
+
+    <input type="text" id="maskedEmployeeID" disabled>
+    <input type="hidden" id="employeeID">
+
+    <div class="button-container">
+
+      <button type="button" onclick="submitForm('timeInFirstShift', this)">
+        Time IN (First Shift)
+      </button>
+
+      <button type="button" onclick="submitForm('timeOutFirstShift', this)">
+        Time OUT (First Shift)
+      </button>
+
+      <button type="button" onclick="submitForm('timeInSecondShift', this)">
+        Time IN (Second Shift)
+      </button>
+
+      <button type="button" onclick="submitForm('timeOutSecondShift', this)">
+        Time OUT (Second Shift)
+      </button>
+
+      <button type="button" onclick="submitForm('timeInOvertime', this)">
+        Time IN (Overtime)
+      </button>
+
+      <button type="button" onclick="submitForm('timeOutOvertime', this)">
+        Time OUT (Overtime)
+      </button>
+
+    </div>
+
+    <div id="status"></div>
+
+  </div>
+
+  <div id="camera-container">
+
+    <video id="camera-view" autoplay muted playsinline></video>
+
+    <div id="cameraStatus">Connecting to camera...</div>
+
+    <img id="capturedImage" alt="Captured attendance photo">
+
+    <div id="fileName"></div>
+
+  </div>
+
+</div>
+
+<script>
+  // YOUR EXISTING GOOGLE APPS SCRIPT DEPLOYMENT
+  const API_URL =
+    "https://script.google.com/macros/s/AKfycbwBDzgTAToRLkanB84CEYAAsPvOiiFOUxbs7zynvwZwl-m7wO4BZt0lIhTsAh8y6689/exec";
+
+  let permanentEmployeeID = "";
+  let cameraStream = null;
+  let serverTime = null;
+  let busy = false;
+
+  const video = document.getElementById("camera-view");
+
+  // JSONP request for Apps Script GET endpoints.
+  function callAPI(params) {
+    return new Promise((resolve, reject) => {
+      const callback =
+        "primovetCallback_" + Date.now() + "_" +
+        Math.floor(Math.random() * 100000);
+
+      const script = document.createElement("script");
+      const query = new URLSearchParams(params);
+
+      query.set("callback", callback);
+
+      const timeout = setTimeout(() => {
+        cleanup();
+        reject(new Error("Server request timed out."));
+      }, 15000);
+
+      function cleanup() {
+        clearTimeout(timeout);
+        delete window[callback];
+        script.remove();
+      }
+
+      window[callback] = function(data) {
+        cleanup();
+        resolve(data);
+      };
+
+      script.onerror = function() {
+        cleanup();
+        reject(new Error("Unable to connect to Apps Script."));
+      };
+
+      script.src = API_URL + "?" + query.toString();
+      document.head.appendChild(script);
+    });
+  }
+
+  // Load employee ID from QR URL.
+  async function initializeEmployee() {
+    const params = new URLSearchParams(location.search);
+    permanentEmployeeID = params.get("employeeid") || "";
+
+    document.getElementById("employeeID").value =
+      permanentEmployeeID;
+
+    document.getElementById("maskedEmployeeID").value =
+      permanentEmployeeID
+        ? "*".repeat(permanentEmployeeID.length)
+        : "";
+
+    if (!permanentEmployeeID) {
+      setStatus("Employee ID is missing from the URL.");
+      return;
+    }
+
+    try {
+      const result = await callAPI({
+        action: "employee",
+        employeeid: permanentEmployeeID
+      });
+
+      if (!result.success) {
+        setStatus("Employee ID not found.");
+      } else {
+        document.getElementById("fileName").textContent =
+          "Employee: " + result.name;
+      }
+
+    } catch (error) {
+      setStatus(error.message);
+    }
+  }
+
+  function setStatus(message, success = false) {
+    const element = document.getElementById("status");
+    element.textContent = message;
+    element.className = success ? "success-message" : "";
+  }
+
+  // Start camera only once.
+  async function startCamera() {
+    try {
+      if (!navigator.mediaDevices ||
+          !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Camera API is unavailable. Use HTTPS.");
+      }
+
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 }
+        },
+        audio: false
+      });
+
+      video.srcObject = cameraStream;
+      await video.play();
+
+      document.getElementById("cameraStatus").textContent =
+        "Camera connected.";
+
+    } catch (error) {
+      console.error("Camera error:", error);
+
+      document.getElementById("cameraStatus").textContent =
+        "Camera unavailable: " + error.message;
+    }
+  }
+
+  // Philippine server time.
+  async function updateDateTime() {
+    try {
+      serverTime = await callAPI({ action: "time" });
+
+      document.getElementById("date").textContent =
+        "Date: " + serverTime.date;
+
+      document.getElementById("time").textContent =
+        "Time: " + serverTime.time;
+
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  // Capture photo and add timestamp.
+  function capturePhoto(timeType) {
+    if (!cameraStream || video.readyState < 2 ||
+        !video.videoWidth) {
+      throw new Error("Camera is not ready.");
+    }
+
+    const canvas = document.createElement("canvas");
+
+    const scale = Math.min(1, 800 / video.videoWidth);
+
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+
+    const ctx = canvas.getContext("2d");
+
+    // Mirror the captured photo like the live preview.
+    ctx.translate(canvas.width, 0);
+    ctx.scale(-1, 1);
+
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    const deviceTime = new Date().toLocaleString("en-US");
+
+    const fontSize = Math.max(12, Math.floor(canvas.width * 0.025));
+
+    ctx.font = fontSize + "px Arial";
+    ctx.fillStyle = "yellow";
+    ctx.strokeStyle = "black";
+    ctx.lineWidth = 2;
+
+    const line1 = "Device: " + deviceTime;
+    const line2 = "Server: " + serverTime.date + " " + serverTime.time;
+
+    ctx.strokeText(line1, 12, canvas.height - fontSize * 2.2);
+    ctx.fillText(line1, 12, canvas.height - fontSize * 2.2);
+
+    ctx.strokeText(line2, 12, canvas.height - fontSize * 0.6);
+    ctx.fillText(line2, 12, canvas.height - fontSize * 0.6);
+
+    const imageData = canvas.toDataURL("image/jpeg", 0.75);
+
+    document.getElementById("capturedImage").src = imageData;
+    document.getElementById("capturedImage").style.display = "block";
+
+    return imageData;
+  }
+
+  // Submit one attendance event.
+  async function submitForm(timeType, button) {
+
+    if (busy) return;
+
+    if (!permanentEmployeeID.trim()) {
+      setStatus("Please provide a valid Employee ID.");
+      return;
+    }
+
+    if (!cameraStream || video.readyState < 2) {
+      setStatus("Camera is not ready. Attendance not submitted.");
+      return;
+    }
+
+    busy = true;
+
+    document.querySelectorAll("button").forEach(btn => {
+      btn.disabled = true;
+    });
+
+    try {
+      await updateDateTime();
+
+      if (!serverTime) {
+        throw new Error("Unable to get Philippine server time.");
+      }
+
+      const imageData = capturePhoto(timeType);
+
+      const payload = new URLSearchParams();
+
+      payload.append("action", "record");
+      payload.append("employeeID", permanentEmployeeID);
+      payload.append("timeType", timeType);
+      payload.append("imageData", imageData);
+
+      setStatus("Submitting attendance and photo...");
+
+      // Cross-origin form-style POST.
+      // no-cors means the browser will not expose the server response.
+      await fetch(API_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"
+        },
+        body: payload.toString()
+      });
+
+      document.querySelectorAll("button").forEach(btn => {
+        btn.classList.remove("selected");
+      });
+
+      button.classList.add("selected");
+
+      document.getElementById("fileName").textContent =
+        "Employee ID: " + permanentEmployeeID +
+        "\n" + serverTime.time +
+        "\n" + timeType;
+
+      setStatus(
+        "Request sent. Please verify the attendance record and photo in Drive.",
+        true
+      );
+
+      // Keep the employee ID for the next attendance event.
+      await updateDateTime();
+
+    } catch (error) {
+      console.error(error);
+      setStatus("Submission failed: " + error.message);
+
+    } finally {
+      busy = false;
+
+      document.querySelectorAll("button").forEach(btn => {
+        btn.disabled = false;
+      });
+    }
+  }
+
+  window.addEventListener("load", async function() {
+    await initializeEmployee();
+    await updateDateTime();
+    await startCamera();
+  });
+
+  // Release webcam when leaving page.
+  window.addEventListener("beforeunload", function() {
+    if (cameraStream) {
+      cameraStream.getTracks().forEach(track => track.stop());
+    }
+  });
+
+</script>
+
+</body>
+</html>
